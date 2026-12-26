@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Programmateur TikTok</title>
+<style>
+:root{color-scheme:light dark;--fond:#eef1f8;--carte:#fff;--encre:#14213d;--trait:#c5cde0;--bleu:#2b50e0}
+@media(prefers-color-scheme:dark){:root{--fond:#0f1628;--carte:#18223a;--encre:#e8ecf7;--trait:#35425f;--bleu:#7d98ff}}
+body{margin:0;padding:24px 16px;background:var(--fond);color:var(--encre);font:16px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto}
+h1{font-size:1.8rem;letter-spacing:-.02em}
+form,li{background:var(--carte);border:1px solid var(--trait);border-radius:10px;padding:16px}
+label{display:block;margin-bottom:14px;font-weight:600}
+input,textarea,select{box-sizing:border-box;width:100%;margin-top:4px;padding:10px;font:inherit;
+ color:inherit;background:var(--carte);border:1px solid var(--trait);border-radius:6px}
+#quand{font-size:1.5rem;border:2px solid var(--bleu)}
+input[type=checkbox]{width:auto;margin-right:8px}
+button{padding:10px 16px;font:inherit;font-weight:600;border:0;border-radius:6px;background:var(--bleu);color:var(--carte);cursor:pointer}
+ul{list-style:none;padding:0}li{margin-bottom:8px;overflow-wrap:anywhere}
+details{margin-bottom:16px}summary{cursor:pointer;margin-bottom:12px}
+#message{min-height:1.5em;font-weight:600}
+</style></head><body><main>
+<h1>Programmer une vidéo</h1>
+<details id="reglages" open><summary>Réglages (gardés sur ce téléphone)</summary>
+ <label>Clé API Upload-Post<input type="password" id="cle" autocomplete="off"></label>
+ <label>Nom du profil<input id="profil" autocapitalize="none"></label>
+ <button id="garder" type="button">Enregistrer</button>
+ <button id="oublier" type="button">Effacer</button>
+</details>
+<form id="form">
+ <label>Vidéo<input type="file" name="video" accept="video/*" required></label>
+ <label>Légende et hashtags<textarea name="title" rows="3" maxlength="2200"></textarea></label>
+ <label>Publier le<input type="datetime-local" id="quand" name="scheduled_date" required></label>
+ <label>Qui peut voir<select name="privacy_level">
+  <option value="PUBLIC_TO_EVERYONE">Tout le monde</option>
+  <option value="MUTUAL_FOLLOW_FRIENDS">Amis</option>
+  <option value="SELF_ONLY">Moi uniquement</option></select></label>
+ <label><input type="checkbox" name="is_aigc" value="true">Vidéo générée par IA</label>
+ <button id="bouton">Programmer</button>
+</form>
+<p id="message" role="status"></p>
+<h2>Vidéos programmées</h2>
+<ul id="liste"></ul>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const dire = t => $("message").textContent = t;
+
+const API = "https://api.upload-post.com/api";
+const lire = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
+$("cle").value = lire("cle");
+$("profil").value = lire("profil");
+$("reglages").open = !($("cle").value && $("profil").value);
+$("garder").onclick = () => {
+  try {
+    localStorage.setItem("cle", $("cle").value.trim());
+    localStorage.setItem("profil", $("profil").value.trim());
+  } catch { return dire("Ce navigateur ne permet pas d'enregistrer."); }
+  $("reglages").open = false;
+  dire("Réglages enregistrés.");
+  actualiser();
+};
+$("oublier").onclick = () => {
+  try { localStorage.removeItem("cle"); localStorage.removeItem("profil"); } catch {}
+  $("cle").value = $("profil").value = "";
+  dire("Réglages effacés.");
+  actualiser();
+};
+
+async function appel(chemin, options = {}) {
+  if (!$("cle").value || !$("profil").value) throw new Error("Remplis d'abord les réglages.");
+  let r;
+  try {
+    r = await fetch(API + chemin, {...options, headers: {Authorization: "Apikey " + $("cle").value.trim()}});
+  } catch {
+    throw new Error("Connexion au service impossible (réseau, ou appel bloqué par le navigateur).");
+  }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.success === false) throw new Error(d.error || d.message || "Erreur " + r.status);
+  return d;
+}
+
+async function actualiser() {
+  try {
+    const d = await appel("/uploadposts/schedule?profile_username=" + encodeURIComponent($("profil").value.trim()));
+    const jobs = d.scheduled_posts || [];
+    $("liste").replaceChildren(...jobs.map(j => {
+      const li = document.createElement("li");
+      const brut = j.scheduled_date;
+      const date = new Date(/Z|[+-]\d\d:\d\d$/.test(brut) ? brut : brut + "Z");
+      const texte = document.createElement("p");
+      texte.textContent = date.toLocaleString("fr-FR") + " : " + (j.title || j.source_filename || "Sans titre");
+      const b = document.createElement("button");
+      b.textContent = "Annuler";
+      b.onclick = async () => {
+        b.disabled = true;
+        try { await appel("/uploadposts/schedule/" + encodeURIComponent(j.job_id), {method: "DELETE"}); dire("Publication annulée."); }
+        catch (e) { dire(e.message); }
+        actualiser();
+      };
+      li.append(texte, b);
+      return li;
+    }));
+    if (!jobs.length) $("liste").textContent = "Rien de programmé pour l'instant.";
+  } catch (e) { $("liste").textContent = e.message; }
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  if (new Date($("quand").value) <= new Date()) return dire("Choisis une heure à venir.");
+  const corps = new FormData(e.target);
+  corps.append("user", $("profil").value.trim());
+  corps.append("platform[]", "tiktok");
+  corps.append("timezone", Intl.DateTimeFormat().resolvedOptions().timeZone);
+  $("bouton").disabled = true;
+  dire("Envoi en cours, garde la page ouverte…");
+  try {
+    await appel("/upload", {method: "POST", body: corps});
+    dire("Vidéo programmée.");
+    e.target.reset();
+    actualiser();
+  } catch (err) { dire(err.message); }
+  $("bouton").disabled = false;
+};
+actualiser();
+</script></body></html>
